@@ -1,5 +1,6 @@
 name: Remote Simulator (browser)
-on: workflow_dispatch:
+on:
+  workflow_dispatch:
     inputs:
       minutes:
         description: 'Session duration in minutes (max 350)'
