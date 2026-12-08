@@ -1,0 +1,76 @@
+name: Remote Simulator (browser)
+on: workflow_dispatch:
+    inputs:
+      minutes:
+        description: 'Session duration in minutes (max 350)'
+        required: false
+        default: '120'
+      vncpass:
+        description: 'VNC password'
+        required: false
+        default: 'dsh2026'
+
+jobs:
+  live:
+    runs-on: macos-15
+    timeout-minutes: 355
+    steps:
+      - name: Enable screen sharing
+        run: |
+          set -x
+          PW="${{ inputs.vncpass }}"
+          ARD=/System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart
+          sudo "$ARD" -configure -clientopts -setvnclegacy -vnclegacy yes -setvncpw -vncpw "$PW" -restart -agent -privs -all || true
+          sudo "$ARD" -activate -configure -access -on -restart -agent -privs -all || true
+          sudo launchctl enable system/com.apple.screensharing || true
+          sudo launchctl load -w /System/Library/LaunchDaemons/com.apple.screensharing.plist || true
+          sleep 3
+          sudo lsof -nP -iTCP:5900 -sTCP:LISTEN || echo 'WARN: 5900 not listening'
+
+      - name: Install noVNC stack
+        run: |
+          set -euo pipefail
+          brew install websockify 2>&1 | tail -3
+          git clone --depth 1 https://github.com/novnc/noVNC.git ~/noVNC 2>&1 | tail -2
+          ls ~/noVNC/vnc.html && echo 'noVNC ok'
+
+      - name: Start noVNC + tunnel
+        run: |
+          set -euo pipefail
+          PW="${{ inputs.vncpass }}"
+          MIN="${{ inputs.minutes }}"
+          nohup websockify --web=$HOME/noVNC 6080 localhost:5900 > /tmp/websockify.log 2>&1 &
+          sleep 4
+          curl -s -o /dev/null -w 'websockify http %{http_code}\n' http://localhost:6080/vnc.html || true
+          nohup cloudflared tunnel --url http://localhost:6080 --no-autoupdate > /tmp/cf.log 2>&1 &
+          URL=''
+          for i in $(seq 1 40); do
+            URL=$(grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/cf.log | head -1 || true)
+            [ -n "$URL" ] && break
+            sleep 3
+          done
+          if [ -z "$URL" ]; then echo 'TUNNEL FAILED'; cat /tmp/cf.log; exit 1; fi
+          echo "NO_VNC_URL=$URL"
+          echo "### Remote simulator ready" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**Open: ${URL}/vnc.html?autoconnect=1&resize=scale&password=${PW}**" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "Password: \`${PW}\`  ·  Session: ${MIN} min" >> $GITHUB_STEP_SUMMARY
+          echo "$URL" > /tmp/url.txt
+
+      - name: Open Simulator
+        run: |
+          open -a Simulator || true
+          sleep 20
+          screencapture -x /tmp/first.png && echo 'captured first frame' || true
+
+      - name: Keep alive
+        run: |
+          MIN="${{ inputs.minutes }}"
+          URL=$(cat /tmp/url.txt 2>/dev/null || echo '')
+          echo "ALIVE: ${URL}/vnc.html  for ${MIN} min"
+          for i in $(seq 1 "$MIN"); do
+            sleep 60
+            if ! pgrep -f 'cloudflared tunnel' > /dev/null; then echo 'tunnel died at minute '"$i"; break; fi
+            if [ $((i % 10)) -eq 0 ]; then echo "minute $i alive: 《${URL}/vnc.html》"; fi
+          done
