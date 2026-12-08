@@ -25,14 +25,14 @@ jobs:
       - name: Build (unsigned)
         run: |
           set -euo pipefail
-          if [ ! -d "AppleIns.xcodeproj" ] && [ ! -d "AppleIns.xcworkspace" ]; then
-            echo "::error::missing AppleIns.xcodeproj"; ls -la; exit 1
+          if [ ! -d "TimerApp.xcodeproj" ] && [ ! -d "TimerApp.xcworkspace" ]; then
+            echo "::error::missing TimerApp.xcodeproj"; ls -la; exit 1
           fi
-          PROJ="AppleIns.xcodeproj"
-          if [ -d "AppleIns.xcworkspace" ]; then PROJ="AppleIns.xcworkspace"; fi
+          PROJ="TimerApp.xcodeproj"
+          if [ -d "TimerApp.xcworkspace" ]; then PROJ="TimerApp.xcworkspace"; fi
           xcodebuild \
             -project "$PROJ" \
-            -scheme "AppleIns" \
+            -scheme "TimerApp" \
             -configuration "${{ github.event.inputs.configuration }}" \
             -sdk iphoneos \
             -destination "generic/platform=iOS" \
@@ -41,7 +41,7 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             IPHONEOS_DEPLOYMENT_TARGET=16.0 \
-            PRODUCT_BUNDLE_IDENTIFIER=com.stitchcc626.appleins \
+            PRODUCT_BUNDLE_IDENTIFIER=com.stitchcc626.timerapp \
             build
 
       - name: Package ipa
@@ -54,13 +54,13 @@ jobs:
           mkdir -p out/Payload
           cp -R "$APP" out/Payload/
           cd out
-          zip -qry "$GITHUB_WORKSPACE/AppleIns.ipa" Payload
-          ls -la "$GITHUB_WORKSPACE/AppleIns.ipa"
+          zip -qry "$GITHUB_WORKSPACE/TimerApp.ipa" Payload
+          ls -la "$GITHUB_WORKSPACE/TimerApp.ipa"
 
       - name: Upload ipa
         uses: actions/upload-artifact@v4
         with:
           name: ipa
-          path: AppleIns.ipa
+          path: TimerApp.ipa
           if-no-files-found: error
           retention-days: 14
