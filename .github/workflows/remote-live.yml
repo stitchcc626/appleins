@@ -6,6 +6,10 @@ on:
         description: 'Session duration in minutes'
         required: false
         default: '120'
+      app:
+        description: 'Launch bundle id after install (blank = skip)'
+        required: false
+        default: 'com.stitchcc626.appleins'
 
 permissions:
   contents: write
@@ -22,12 +26,28 @@ jobs:
           brew install cliclick 2>&1 | tail -2
           curl -sL -o /tmp/cf.tgz https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-arm64.tgz
           mkdir -p /tmp/cfbin && tar -xzf /tmp/cf.tgz -C /tmp/cfbin && chmod +x /tmp/cfbin/cloudflared
-          /tmp/cfbin/cloudflared --version | head -1
 
-      - name: Boot simulator
+      - name: Build for simulator
+        continue-on-error: true
+        run: |
+          xcodebuild -project AppleIns.xcodeproj -scheme AppleIns \
+            -sdk iphonesimulator -configuration Debug \
+            -derivedDataPath /tmp/dd CODE_SIGNING_ALLOWED=NO build 2>&1 | tail -12
+          ls -d /tmp/dd/Build/Products/Debug-iphonesimulator/*.app || echo 'no app built'
+
+      - name: Boot simulator and install
         run: |
           open -a Simulator
           sleep 30
+          DEV=$(xcrun simctl list devices booted -j | python3 -c "import json,sys;d=json.load(sys.stdin);print([x['udid'] for r in d['devices'].values() for x in r if x['state']=='Booted'][0])")
+          echo "DEV=$DEV" >> $GITHUB_ENV
+          APP=$(ls -d /tmp/dd/Build/Products/Debug-iphonesimulator/*.app 2>/dev/null | head -1)
+          if [ -n "$APP" ]; then xcrun simctl install "$DEV" "$APP" && echo "installed $APP"; else echo 'install skipped'; fi
+          BID="${{ inputs.app }}"
+          if [ -n "$BID" ]; then xcrun simctl launch "$DEV" "$BID" || echo 'launch failed'; fi
+          sleep 4
+          osascript -e 'tell application "Simulator" to activate'
+          sleep 2
           xcrun simctl list devices booted
 
       - name: Start bridge
@@ -44,8 +64,8 @@ jobs:
           done
           if [ "$ok" != "1" ]; then echo 'BRIDGE FAILED'; cat /tmp/bridge.log; exit 1; fi
           sleep 5
-          echo '--- diag'; curl -s http://127.0.0.1:6080/diag; echo
-          echo '--- status'; curl -s http://127.0.0.1:6080/status; echo
+          curl -s http://127.0.0.1:6080/diag; echo
+          curl -s http://127.0.0.1:6080/status; echo
           curl -s -o /tmp/view.png -w 'shot %{http_code} %{size_download}\n' http://127.0.0.1:6080/shot.png
 
       - name: Start tunnel and publish
@@ -63,23 +83,19 @@ jobs:
           if [ -z "$URL" ]; then echo 'TUNNEL FAILED'; tail -40 /tmp/cf.log; exit 1; fi
           echo "$URL" > /tmp/url.txt
           echo "TUNNEL: $URL"
-          curl -s -m 15 -d "$URL" https://ntfy.sh/dsh-appleins-live > /dev/null && echo 'ntfy published' || echo 'ntfy failed'
           python3 - "$URL" <<'PY' || true
           import base64, json, os, sys, urllib.request, datetime
           url = sys.argv[1]
-          token = os.environ['GH_TOKEN']
-          repo = os.environ['REPO']
+          api = 'https://api.github.com/repos/' + os.environ['REPO'] + '/contents/live/session.json'
+          hdr = {'Authorization': 'Bearer ' + os.environ['GH_TOKEN'], 'Content-Type': 'application/json', 'User-Agent': 'dsh'}
           body = json.dumps({'url': url, 'at': datetime.datetime.utcnow().isoformat() + 'Z',
                              'run': os.environ.get('GITHUB_RUN_ID', '')}).encode()
-          api = 'https://api.github.com/repos/' + repo + '/contents/live/session.json'
-          hdr = {'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json', 'User-Agent': 'dsh'}
           sha = None
           try:
-              rq = urllib.request.Request(api + '?ref=main', headers=hdr)
-              sha = json.loads(urllib.request.urlopen(rq).read()).get('sha')
+              sha = json.loads(urllib.request.urlopen(urllib.request.Request(api + '?ref=main', headers=hdr)).read()).get('sha')
           except Exception:
               pass
-          payload = {'message': 'live session ' + str(int(datetime.datetime.utcnow().timestamp())),
+          payload = {'message': 'live ' + str(int(datetime.datetime.utcnow().timestamp())),
                      'content': base64.b64encode(body).decode(), 'branch': 'main'}
           if sha:
               payload['sha'] = sha
