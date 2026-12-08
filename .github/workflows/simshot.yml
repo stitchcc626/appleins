@@ -1,0 +1,77 @@
+name: iOS Simulator Screenshots
+on: workflow_dispatch
+jobs:
+  simshot:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          xcrun simctl list devices available | head -60
+
+      - name: Build for simulator
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project AppleIns.xcodeproj \
+            -scheme AppleIns \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            IPHONEOS_DEPLOYMENT_TARGET=16.0 \
+            PRODUCT_BUNDLE_IDENTIFIER=com.stitchcc626.appleins \
+            build
+
+      - name: Boot simulator
+        run: |
+          set -euo pipefail
+          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys;d=json.load(sys.stdin)['devices'];c=[x for v in d.values() for x in v if x.get('isAvailable') and x['name'].startswith('iPhone')];c.sort(key=lambda x:x['name']);print(c[0]['udid'])")
+          echo "picked $UDID"
+          echo "$UDID" > udid.txt
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl list devices booted
+
+      - name: Install and launch
+        run: |
+          set -euo pipefail
+          UDID=$(cat udid.txt)
+          APP=$(find build/Build/Products -name "*.app" -maxdepth 3 | head -n 1)
+          echo "APP=$APP"
+          xcrun simctl install "$UDID" "$APP"
+          xcrun simctl launch "$UDID" com.stitchcc626.appleins || true
+          sleep 8
+
+      - name: Screenshots
+        run: |
+          set -euo pipefail
+          UDID=$(cat udid.txt)
+          mkdir -p shots
+          xcrun simctl io "$UDID" screenshot shots/01-light.png
+          xcrun simctl ui "$UDID" appearance dark || true
+          sleep 3
+          xcrun simctl io "$UDID" screenshot shots/02-dark.png
+          xcrun simctl ui "$UDID" appearance light || true
+          sleep 2
+          xcrun simctl io "$UDID" screenshot shots/03-light-again.png
+          ls -la shots
+
+      - name: Collect app log
+        if: always()
+        run: |
+          UDID=$(cat udid.txt 2>/dev/null || true)
+          xcrun simctl spawn "$UDID" log show --last 2m --predicate 'processImagePath CONTAINS "AppleIns"' 2>/dev/null | tail -60 || true
+
+      - name: Upload screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: shots
+          path: shots/*.png
+          if-no-files-found: error
+          retention-days: 14
