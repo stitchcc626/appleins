@@ -43,16 +43,28 @@ jobs:
           xcrun simctl list devices available | grep -E 'iPhone' | head -10
           DEV=$(python3 - <<'PY'
           import json, subprocess
-          out = subprocess.run(['xcrun','simctl','list','devices','available','-j'], capture_output=True, text=True).stdout
+          out = subprocess.run(['xcrun','simctl','list','devices','available','-j'],
+                               capture_output=True, text=True).stdout
           d = json.loads(out)
+          want = ['iPhone 14 Pro', 'iPhone 15 Pro', 'iPhone 16 Pro', 'iPhone 15', 'iPhone SE']
           cands = []
           for runtime, devs in (d.get('devices') or {}).items():
               if 'iOS' not in runtime:
                   continue
               for x in devs:
                   if 'iPhone' in x.get('name', ''):
-                      cands.append((runtime, x['name'], x['udid']))
-          print(cands[-1][2] if cands else '')
+                      cands.append((x['name'], x['udid']))
+          pick = ''
+          for w in want:
+              for n, u in cands:
+                  if n == w:
+                      pick = u
+                      break
+              if pick:
+                  break
+          if not pick and cands:
+              pick = cands[0][1]
+          print(pick)
           PY
           )
           echo "DEV=$DEV"
