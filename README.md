@@ -1,4 +1,4 @@
-# AppleIns
+# TimerApp
 
 由 dsh-github-ios 生成的 SwiftUI 工程骨架。
 
