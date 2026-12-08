@@ -23,7 +23,6 @@ jobs:
 
       - name: Boot simulator
         run: |
-          xcrun simctl list devices available | grep -E 'iPhone' | head -8
           open -a Simulator
           sleep 30
           xcrun simctl list devices booted
@@ -47,6 +46,9 @@ jobs:
           curl -s -o /tmp/view.png -w 'shot %{http_code} %{size_download}\n' http://127.0.0.1:6080/shot.png
 
       - name: Start tunnel
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
         run: |
           nohup /tmp/cfbin/cloudflared tunnel --url http://127.0.0.1:6080 --no-autoupdate > /tmp/cf.log 2>&1 &
           URL=''
@@ -57,21 +59,34 @@ jobs:
           done
           if [ -z "$URL" ]; then echo 'TUNNEL FAILED'; tail -40 /tmp/cf.log; exit 1; fi
           echo "$URL" > /tmp/url.txt
-          curl -s -o /dev/null -w 'public %{http_code}\n' "$URL/status"
-          python3 - "$URL" <<'PY'
+          echo "TUNNEL URL: $URL"
+          python3 - "$URL" <<'PY' || true
           import base64, json, os, sys, urllib.request, datetime
           url = sys.argv[1]
           token = os.environ['GH_TOKEN']
-          body = json.dumps({'url': url, 'at': datetime.datetime.utcnow().isoformat() + 'Z', 'run': os.environ.get('GITHUB_RUN_ID','')}).encode()
-          req = urllib.request.Request('https://api.github.com/repos/' + os.environ['REPO'] + '/contents/live/session.json', data=json.dumps({'message': 'live session', 'content': base64.b64encode(body).decode(), 'branch': 'main'}).encode(), method='PUT', headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json', 'User-Agent': 'dsh'})
+          repo = os.environ['REPO']
+          body = json.dumps({'url': url, 'at': datetime.datetime.utcnow().isoformat() + 'Z',
+                             'run': os.environ.get('GITHUB_RUN_ID', '')}).encode()
+          api = 'https://api.github.com/repos/' + repo + '/contents/live/session.json'
+          hdr = {'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json', 'User-Agent': 'dsh'}
+          sha = None
           try:
-              urllib.request.urlopen(req); print('session.json written')
+              rq = urllib.request.Request(api + '?ref=main', headers=hdr)
+              sha = json.loads(urllib.request.urlopen(rq).read()).get('sha')
+          except Exception:
+              pass
+          payload = {'message': 'live session ' + str(int(datetime.datetime.utcnow().timestamp())),
+                     'content': base64.b64encode(body).decode(), 'branch': 'main'}
+          if sha:
+              payload['sha'] = sha
+          try:
+              urllib.request.urlopen(urllib.request.Request(api, data=json.dumps(payload).encode(), method='PUT', headers=hdr))
+              print('session.json written')
           except Exception as e:
               print('session write failed', e)
           PY
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
+          echo '### 远程 iPhone 模拟器已就绪' >> $GITHUB_STEP_SUMMARY
+          echo "**$URL**" >> $GITHUB_STEP_SUMMARY
 
       - name: Keep alive
         run: |
@@ -81,5 +96,5 @@ jobs:
           for i in $(seq 1 "$MIN"); do
             sleep 60
             if ! pgrep -f 'cloudflared tunnel' > /dev/null; then echo "tunnel died minute $i"; break; fi
-            if [ $((i % 5)) -eq 0 ]; then echo "minute $i | $URL | $(curl -s http://127.0.0.1:6080/status)"; fi
+            if [ $((i % 10)) -eq 0 ]; then echo "minute $i | $URL | $(curl -s http://127.0.0.1:6080/status)"; fi
           done
