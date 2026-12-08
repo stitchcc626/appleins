@@ -98,12 +98,12 @@ jobs:
           set +e
           URL=''; KIND=''
           verify() {
-            curl -s -m 12 -o /tmp/chk.json -w '%{http_code}' "$1/status" 2>/dev/null | grep -q 200 && grep -q frames /tmp/chk.json
+            curl -s -m 40 -o /tmp/chk.json -w '%{http_code}' "$1/status" 2>/dev/null | grep -q 200 && grep -q frames /tmp/chk.json
           }
           try_cf() {
             rm -f /tmp/cf.log
             nohup /tmp/cfbin/cloudflared tunnel --url http://127.0.0.1:6080 --no-autoupdate > /tmp/cf.log 2>&1 &
-            for i in $(seq 1 25); do
+            for i in $(seq 1 20); do
               U=$(grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/cf.log | head -1)
               if [ -n "$U" ] && verify "$U"; then URL=$U; KIND=cloudflared; return 0; fi
               grep -q 429 /tmp/cf.log && { echo 'cloudflared 429'; return 1; }
@@ -111,30 +111,39 @@ jobs:
             done
             return 1
           }
+          try_pinggy() {
+            rm -f /tmp/pg.log
+            nohup ssh -p 443 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ServerAliveInterval=30 -R0:127.0.0.1:6080 a.pinggy.io > /tmp/pg.log 2>&1 &
+            for i in $(seq 1 24); do
+              U=$(grep -Eo 'https://[a-z0-9-]+\.(a\.pinggy\.link|a\.free\.pinggy\.link|pinggy\.link)' /tmp/pg.log | head -1)
+              if [ -n "$U" ] && verify "$U"; then URL=$U; KIND=pinggy; return 0; fi
+              sleep 4
+            done
+            echo 'pinggy log:'; tail -15 /tmp/pg.log
+            return 1
+          }
+          try_tm() {
+            rm -f /tmp/tm.log
+            nohup npx --yes tunnelmole 6080 > /tmp/tm.log 2>&1 &
+            for i in $(seq 1 30); do
+              U=$(grep -Eo 'https://[a-z0-9-]+\.tunnelmole\.net' /tmp/tm.log | head -1)
+              if [ -n "$U" ] && verify "$U"; then URL=$U; KIND=tunnelmole; return 0; fi
+              sleep 4
+            done
+            return 1
+          }
           try_lhr() {
             rm -f /tmp/lhr.log
             nohup ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ServerAliveInterval=20 -R 80:127.0.0.1:6080 nokey@localhost.run > /tmp/lhr.log 2>&1 &
-            for i in $(seq 1 25); do
+            for i in $(seq 1 20); do
               U=$(grep -Eo 'https://[a-z0-9-]+\.(lhr\.life|localhost\.run)' /tmp/lhr.log | head -1)
               if [ -n "$U" ] && verify "$U"; then URL=$U; KIND=localhost.run; return 0; fi
-              sleep 4
+              sleep 5
             done
             return 1
           }
-          try_sv() {
-            rm -f /tmp/sv.log
-            nohup ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ServerAliveInterval=20 -R 80:127.0.0.1:6080 serveo.net > /tmp/sv.log 2>&1 &
-            for i in $(seq 1 25); do
-              U=$(grep -Eo 'https://[a-z0-9-]{4,}\.serveo\.net' /tmp/sv.log | grep -v console | head -1)
-              if [ -n "$U" ] && verify "$U"; then URL=$U; KIND=serveo; return 0; fi
-              sleep 4
-            done
-            return 1
-          }
-          try_cf || { sleep 6; try_lhr; } || try_sv
-          [ -z "$URL" ] && try_sv
-          if [ -z "$URL" ]; then echo 'ALL TUNNELS FAILED'; tail -30 /tmp/cf.log; tail -20 /tmp/lhr.log; exit 1; fi
-          echo "TUNNEL[$KIND]: $URL"
+          try_cf || { echo 'trying pinggy'; try_pinggy; } || { echo 'trying tunnelmole'; try_tm; } || { echo 'trying localhost.run'; try_lhr; }
+          if [ -z "$URL" ]; then echo 'ALL TUNNELS FAILED'; tail -20 /tmp/cf.log; tail -20 /tmp/pg.log; tail -20 /tmp/tm.log; exit 1; fi
           printf '%s' "$URL" > /tmp/url.txt
           python3 - "$URL" "$KIND" <<'PY'
           import base64, json, os, sys, urllib.request, datetime
