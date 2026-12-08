@@ -1,0 +1,38 @@
+name: Remote Sim Probe
+on: workflow_dispatch
+jobs:
+  probe:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - name: Screen capture capability
+        continue-on-error: true
+        run: |
+          echo '--- who / session ---'
+          whoami; id -u
+          echo '--- screencapture ---'
+          screencapture -x /tmp/probe.png && ls -la /tmp/probe.png && sips -g pixelWidth -g pixelHeight /tmp/probe.png || echo 'screencapture FAILED'
+          echo '--- window list via osascript ---'
+          osascript -e 'tell application "System Events" to get name of every process whose background only is false' || echo 'osascript FAILED'
+
+      - name: Launch simulator GUI
+        continue-on-error: true
+        run: |
+          xcrun simctl list devices available | head -20
+          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys;d=json.load(sys.stdin)['devices'];c=[x for v in d.values() for x in v if x.get('isAvailable') and x['name'].startswith('iPhone')];c.sort(key=lambda x:x['name']);print(c[0]['udid'])")
+          echo "UDID=$UDID"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          open -a Simulator || echo 'open Simulator FAILED'
+          sleep 10
+          screencapture -x /tmp/with-sim.png && ls -la /tmp/with-sim.png || echo 'capture after sim FAILED'
+          osascript -e 'tell application "System Events" to get name of every process whose background only is false' || true
+          echo "UDID=$UDID" > /tmp/udid.txt
+
+      - name: Install input tools
+        continue-on-error: true
+        run: |
+          brew install cliclick 2>&1 | tail -5
+          which cliclick && cliclick -V || echo 'cliclick missing'
+          brew install cloudflared 2>&1 | tail -3
+          which cloudflared && cloudflared --version || echo 'cloudflared missing'
