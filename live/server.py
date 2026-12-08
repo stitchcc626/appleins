@@ -109,6 +109,20 @@ def capture_loop():
         time.sleep(max(0.05, 0.55 - (time.time() - t0)))
 
 
+def activate_sim():
+    sh('osascript -e \'tell application "Simulator" to activate\'', timeout=10)
+    time.sleep(0.25)
+
+
+def drag_steps(ax, ay, bx, by, steps=14, hold=26):
+    parts = ["cliclick", "dd:%d,%d" % (ax, ay)]
+    for i in range(1, steps + 1):
+        parts.append("dm:%d,%d" % (ax + (bx - ax) * i // steps, ay + (by - ay) * i // steps))
+        parts.append("w:%d" % hold)
+    parts.append("du:%d,%d" % (bx, by))
+    sh(" ".join(parts), timeout=25)
+
+
 def to_screen(nx, ny):
     """Viewer pixel -> absolute screen point inside the Simulator window."""
     with LOCK:
@@ -235,20 +249,25 @@ class H(BaseHTTPRequestHandler):
         if p == "/swipe":
             ax, ay = to_screen(float(q.get("x1", 0)), float(q.get("y1", 0)))
             bx, by = to_screen(float(q.get("x2", 0)), float(q.get("y2", 0)))
-            sh((CLICLICK or "cliclick") + " dd:%d,%d w:150 dm:%d,%d w:150 du:%d,%d" % (ax, ay, bx, by, bx, by), timeout=20)
-            return self._send(200, "swipe")
+            drag_steps(ax, ay, bx, by)
+            return self._send(200, "swipe %d,%d -> %d,%d" % (ax, ay, bx, by))
         if p == "/type":
             t = q.get("text", "")
+            activate_sim()
             sh('cliclick t:"%s"' % t.replace('"', '\\"'), timeout=25)
             return self._send(200, "typed")
         if p == "/key":
             parts = [x.strip() for x in q.get("combo", "").split("+") if x.strip()]
             mods = [m for m in parts if m in ("cmd", "ctrl", "alt", "shift")]
             keys = [m for m in parts if m not in ("cmd", "ctrl", "alt", "shift")]
+            activate_sim()
             cmd = " ".join(["cliclick"] + ["kd:" + m for m in mods] + ["kp:" + k for k in keys] +
                            ["w:90"] + ["ku:" + m for m in reversed(mods)])
             sh(cmd, timeout=15)
             return self._send(200, "key")
+        if p == "/activate":
+            activate_sim()
+            return self._send(200, "activated")
         if p == "/mode":
             m = q.get("set", "")
             if m in ("window", "full"):
