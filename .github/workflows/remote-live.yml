@@ -67,20 +67,41 @@ jobs:
           curl -s http://127.0.0.1:6080/diag; echo
           curl -s http://127.0.0.1:6080/status; echo
           curl -s -o /tmp/view.png -w 'shot %{http_code} %{size_download}\n' http://127.0.0.1:6080/shot.png
-
       - name: Start tunnel and publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
         run: |
-          nohup /tmp/cfbin/cloudflared tunnel --url http://127.0.0.1:6080 --no-autoupdate > /tmp/cf.log 2>&1 &
           URL=''
-          for i in $(seq 1 60); do
-            URL=$(grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/cf.log | head -1 || true)
-            if [ -n "$URL" ]; then break; fi
-            sleep 3
+          # attempt 1: cloudflared quick tunnel
+          for try in 1 2 3; do
+            rm -f /tmp/cf.log
+            nohup /tmp/cfbin/cloudflared tunnel --url http://127.0.0.1:6080 --no-autoupdate > /tmp/cf.log 2>&1 &
+            CFPID=$!
+            for i in $(seq 1 25); do
+              URL=$(grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/cf.log | head -1 || true)
+              if [ -n "$URL" ]; then break; fi
+              if grep -q '429' /tmp/cf.log; then echo "cloudflared 429, retry $try"; break; fi
+              sleep 3
+            done
+            if [ -n "$URL" ]; then echo "tunnel=cloudflared"; break; fi
+            kill $CFPID 2>/dev/null || true
+            sleep 12
           done
-          if [ -z "$URL" ]; then echo 'TUNNEL FAILED'; tail -40 /tmp/cf.log; exit 1; fi
+          # attempt 2: localtunnel
+          if [ -z "$URL" ]; then
+            echo 'falling back to localtunnel'
+            npm i -g localtunnel > /dev/null 2>&1 || true
+            rm -f /tmp/lt.log
+            nohup npx --yes localtunnel --port 6080 > /tmp/lt.log 2>&1 &
+            for i in $(seq 1 30); do
+              URL=$(grep -Eo 'https://[a-z0-9-]+\.loca\.lt' /tmp/lt.log | head -1 || true)
+              if [ -n "$URL" ]; then break; fi
+              sleep 3
+            done
+            [ -n "$URL" ] && echo 'tunnel=localtunnel'
+          fi
+          if [ -z "$URL" ]; then echo 'ALL TUNNELS FAILED'; tail -20 /tmp/cf.log; exit 1; fi
           echo "$URL" > /tmp/url.txt
           echo "TUNNEL: $URL"
           python3 - "$URL" <<'PY' || true
