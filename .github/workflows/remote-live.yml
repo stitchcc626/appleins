@@ -7,6 +7,9 @@ on:
         required: false
         default: '120'
 
+permissions:
+  contents: write
+
 jobs:
   live:
     runs-on: macos-15
@@ -45,7 +48,7 @@ jobs:
           echo '--- status'; curl -s http://127.0.0.1:6080/status; echo
           curl -s -o /tmp/view.png -w 'shot %{http_code} %{size_download}\n' http://127.0.0.1:6080/shot.png
 
-      - name: Start tunnel
+      - name: Start tunnel and publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -59,7 +62,8 @@ jobs:
           done
           if [ -z "$URL" ]; then echo 'TUNNEL FAILED'; tail -40 /tmp/cf.log; exit 1; fi
           echo "$URL" > /tmp/url.txt
-          echo "TUNNEL URL: $URL"
+          echo "TUNNEL: $URL"
+          curl -s -m 15 -d "$URL" https://ntfy.sh/dsh-appleins-live > /dev/null && echo 'ntfy published' || echo 'ntfy failed'
           python3 - "$URL" <<'PY' || true
           import base64, json, os, sys, urllib.request, datetime
           url = sys.argv[1]
@@ -85,8 +89,6 @@ jobs:
           except Exception as e:
               print('session write failed', e)
           PY
-          echo '### 远程 iPhone 模拟器已就绪' >> $GITHUB_STEP_SUMMARY
-          echo "**$URL**" >> $GITHUB_STEP_SUMMARY
 
       - name: Keep alive
         run: |
