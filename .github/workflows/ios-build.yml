@@ -1,0 +1,66 @@
+# 由 dsh-github-ios 写入：macOS runner 上构建未签名 .app，打成 Payload/*.ipa
+# Sideloadly 会用自己的 Apple ID 证书重签，所以这里不需要证书/描述文件。
+name: iOS Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      configuration:
+        description: Build configuration
+        required: false
+        default: Release
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          xcode-select -p
+
+      - name: Build (unsigned)
+        run: |
+          set -euo pipefail
+          if [ ! -d "AppleIns.xcodeproj" ] && [ ! -d "AppleIns.xcworkspace" ]; then
+            echo "::error::missing AppleIns.xcodeproj"; ls -la; exit 1
+          fi
+          PROJ="AppleIns.xcodeproj"
+          if [ -d "AppleIns.xcworkspace" ]; then PROJ="AppleIns.xcworkspace"; fi
+          xcodebuild \
+            -project "$PROJ" \
+            -scheme "AppleIns" \
+            -configuration "${{ github.event.inputs.configuration }}" \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            IPHONEOS_DEPLOYMENT_TARGET=16.0 \
+            PRODUCT_BUNDLE_IDENTIFIER=com.stitchcc626.appleins \
+            build
+
+      - name: Package ipa
+        run: |
+          set -euo pipefail
+          APP=$(find build/Build/Products -name "*.app" -maxdepth 3 | head -n 1)
+          if [ -z "$APP" ]; then echo "::error::no .app produced"; find build -maxdepth 5 -type d | head -50; exit 1; fi
+          echo "APP=$APP"
+          rm -rf out Payload
+          mkdir -p out/Payload
+          cp -R "$APP" out/Payload/
+          cd out
+          zip -qry "$GITHUB_WORKSPACE/AppleIns.ipa" Payload
+          ls -la "$GITHUB_WORKSPACE/AppleIns.ipa"
+
+      - name: Upload ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipa
+          path: AppleIns.ipa
+          if-no-files-found: error
+          retention-days: 14
