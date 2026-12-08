@@ -40,40 +40,21 @@ jobs:
         run: |
           set +e
           open -a Simulator
-          sleep 8
-          python3 - <<'PY' > /tmp/dev.txt
-          import json, subprocess
-          out = subprocess.run(['xcrun','simctl','list','devices','available','-j'], capture_output=True, text=True).stdout
-          try:
-              d = json.loads(out)
-          except Exception:
-              d = {'devices': {}}
-          best = ''
-          for runtime, devs in (d.get('devices') or {}).items():
-              if 'iOS' not in runtime:
-                  continue
-              for x in devs:
-                  if 'iPhone' in x.get('name',''):
-                      best = x['udid']
-                      break
-              if best:
-                  break
-          print(best)
-          PY
-          DEV=$(cat /tmp/dev.txt)
-          echo "DEV=$DEV"
-          if [ -n "$DEV" ]; then xcrun simctl boot "$DEV" 2>&1 || true; fi
-          sleep 25
-          xcrun simctl list devices booted || true
-          [ -z "$DEV" ] && DEV=$(xcrun simctl list devices booted -j | python3 -c "import json,sys;d=json.load(sys.stdin);print(next((x['udid'] for r in d['devices'].values() for x in r if x.get('state')=='Booted'),''))" 2>/dev/null)
-          echo "DEV=$DEV"
+          sleep 45
+          DEV=''
+          for i in $(seq 1 10); do
+            DEV=$(timeout 90 xcrun simctl list devices booted -j 2>/dev/null | python3 -c "import json,sys;d=json.load(sys.stdin);print(next((x['udid'] for r in d['devices'].values() for x in r if x.get('state')=='Booted'),''))" 2>/dev/null)
+            echo "try $i DEV=$DEV"
+            if [ -n "$DEV" ]; then break; fi
+            open -a Simulator; sleep 12
+          done
           APP=$(ls -d /tmp/dd/Build/Products/Debug-iphonesimulator/*.app 2>/dev/null | head -1)
-          if [ -n "$APP" ] && [ -n "$DEV" ]; then xcrun simctl install "$DEV" "$APP" && echo "installed $APP"; else echo 'install skipped'; fi
+          if [ -n "$APP" ] && [ -n "$DEV" ]; then timeout 180 xcrun simctl install "$DEV" "$APP" && echo "installed $APP"; else echo 'install skipped'; fi
           BID="${{ inputs.app }}"
-          if [ -n "$BID" ] && [ -n "$DEV" ]; then xcrun simctl launch "$DEV" "$BID" || echo 'launch failed'; fi
-          sleep 4
+          if [ -n "$BID" ] && [ -n "$DEV" ]; then timeout 120 xcrun simctl launch "$DEV" "$BID" || echo 'launch failed'; fi
+          sleep 5
           osascript -e 'tell application "Simulator" to activate' || true
-          sleep 2
+          sleep 3
 
       - name: Start bridge
         env:
