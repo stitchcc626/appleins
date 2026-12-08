@@ -18,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install tools
+      - name: Install cloudflared + cliclick
         run: |
           brew install cliclick 2>&1 | tail -2
           curl -sL -o /tmp/cf.tgz https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-arm64.tgz
@@ -26,43 +26,45 @@ jobs:
           /tmp/cfbin/cloudflared --version | head -1
           ls -l live/server.py
 
-      - name: Diagnose input permission
+      - name: Install idb
         continue-on-error: true
         run: |
-          echo '--- screencapture probe'
-          screencapture -x /tmp/probe.png && ls -l /tmp/probe.png
-          echo '--- cliclick move probe'
-          cliclick m:600,400 && echo 'move ok' || echo 'move failed'
-          echo '--- osascript keystroke probe'
-          osascript -e 'tell application "System Events" to keystroke "a"' && echo 'keystroke ok' || echo 'keystroke DENIED'
-          echo '--- TCC db'
-          sqlite3 ~/Library/Application\ Support/com.apple.TCC/TCC.db "select service,client,auth_value from access" 2>/dev/null | head -20 || echo 'tcc db unreadable'
+          brew tap facebook/fb 2>&1 | tail -2
+          brew install idb-companion 2>&1 | tail -5
+          python3 -m pip install --user fb-idb 2>&1 | tail -3 || python3 -m pip install --break-system-packages --user fb-idb 2>&1 | tail -3
+          export PATH="$HOME/.local/bin:$PATH"
+          idb --version || idb_companion --version || echo 'idb MISSING'
+
+      - name: Boot simulator
+        run: |
+          xcrun simctl list devices available | head -20
+          DEV=$(xcrun simctl list devices available -j | python3 -c "import json,sys;d=json.load(sys.stdin);print([x['udid'] for r in d['devices'].values() for x in r if x['name'].startswith('iPhone')][0])")
+          echo "DEV=$DEV" >> $GITHUB_ENV
+          xcrun simctl boot "$DEV" 2>/dev/null || true
+          open -a Simulator
+          sleep 30
+          xcrun simctl list devices booted
+          xcrun simctl io "$DEV" screenshot --type=png /tmp/boot.png && ls -l /tmp/boot.png
 
       - name: Start bridge
         env:
           CAPTURE_SCALE: ${{ inputs.scale }}
+          PATH: /opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin
         run: |
+          export PATH="$HOME/.local/bin:$PATH"
           mkdir -p /tmp/dsh-live
           nohup python3 -u live/server.py > /tmp/bridge.log 2>&1 &
           ok=0
-          for i in $(seq 1 25); do
+          for i in $(seq 1 30); do
             code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:6080/ || true)
-            if [ "$code" = "200" ]; then ok=1; echo "bridge OK on try $i"; break; fi
+            if [ "$code" = "200" ]; then ok=1; echo "bridge OK try $i"; break; fi
             sleep 2
           done
           if [ "$ok" != "1" ]; then echo 'BRIDGE FAILED'; cat /tmp/bridge.log; exit 1; fi
-          sleep 3
-          curl -s http://127.0.0.1:6080/info; echo
-          curl -s http://127.0.0.1:6080/status; echo
-
-      - name: Open Simulator
-        run: |
-          open -a Simulator
-          sleep 35
-          curl -s http://127.0.0.1:6080/status; echo
-          curl -s -o /tmp/shot.png http://127.0.0.1:6080/shot.png
-          ls -l /tmp/shot.png
-          osascript -e 'tell application "System Events" to get name of every process whose background only is false' || true
+          sleep 4
+          echo '--- diag'; curl -s http://127.0.0.1:6080/diag; echo
+          echo '--- status'; curl -s http://127.0.0.1:6080/status; echo
+          echo '--- shot'; curl -s -o /tmp/view.png -w '%{http_code} %{size_download}\n' http://127.0.0.1:6080/shot.png
 
       - name: Start tunnel
         run: |
@@ -79,7 +81,7 @@ jobs:
           echo '' >> $GITHUB_STEP_SUMMARY
           echo "**打开：$URL**" >> $GITHUB_STEP_SUMMARY
           echo '' >> $GITHUB_STEP_SUMMARY
-          echo '点画面 = 点模拟器；拖动 = 滑动；输入框 = 打字；底部按钮 = Home / 侧键 / 旋转。' >> $GITHUB_STEP_SUMMARY
+          echo '点画面 = 点模拟器；拖动 = 滑动；输入框 = 打字。' >> $GITHUB_STEP_SUMMARY
           echo "网址：$URL"
 
       - name: Keep alive
@@ -89,6 +91,6 @@ jobs:
           echo "LIVE $URL"
           for i in $(seq 1 "$MIN"); do
             sleep 60
-            if ! pgrep -f 'cloudflared tunnel' > /dev/null; then echo "tunnel died at minute $i"; break; fi
+            if ! pgrep -f 'cloudflared tunnel' > /dev/null; then echo "tunnel died minute $i"; break; fi
             if [ $((i % 5)) -eq 0 ]; then echo "minute $i | $URL | $(curl -s http://127.0.0.1:6080/status)"; fi
           done
