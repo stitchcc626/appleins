@@ -3,13 +3,9 @@ on:
   workflow_dispatch:
     inputs:
       minutes:
-        description: 'Session duration in minutes (max 350)'
+        description: 'Session duration in minutes'
         required: false
         default: '120'
-      scale:
-        description: 'Capture scale 0.25-1.0'
-        required: false
-        default: '0.5'
 
 jobs:
   live:
@@ -24,34 +20,18 @@ jobs:
           curl -sL -o /tmp/cf.tgz https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-arm64.tgz
           mkdir -p /tmp/cfbin && tar -xzf /tmp/cf.tgz -C /tmp/cfbin && chmod +x /tmp/cfbin/cloudflared
           /tmp/cfbin/cloudflared --version | head -1
-          ls -l live/server.py
-
-      - name: Install idb
-        continue-on-error: true
-        run: |
-          brew tap facebook/fb 2>&1 | tail -2
-          brew install idb-companion 2>&1 | tail -5
-          python3 -m pip install --user fb-idb 2>&1 | tail -3 || python3 -m pip install --break-system-packages --user fb-idb 2>&1 | tail -3
-          export PATH="$HOME/.local/bin:$PATH"
-          idb --version || idb_companion --version || echo 'idb MISSING'
 
       - name: Boot simulator
         run: |
-          xcrun simctl list devices available | head -20
-          DEV=$(xcrun simctl list devices available -j | python3 -c "import json,sys;d=json.load(sys.stdin);print([x['udid'] for r in d['devices'].values() for x in r if x['name'].startswith('iPhone')][0])")
-          echo "DEV=$DEV" >> $GITHUB_ENV
-          xcrun simctl boot "$DEV" 2>/dev/null || true
+          xcrun simctl list devices available | grep -E 'iPhone' | head -8
           open -a Simulator
           sleep 30
           xcrun simctl list devices booted
-          xcrun simctl io "$DEV" screenshot --type=png /tmp/boot.png && ls -l /tmp/boot.png
 
       - name: Start bridge
         env:
-          CAPTURE_SCALE: ${{ inputs.scale }}
-          PATH: /opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin
+          CAPTURE_SCALE: '0.55'
         run: |
-          export PATH="$HOME/.local/bin:$PATH"
           mkdir -p /tmp/dsh-live
           nohup python3 -u live/server.py > /tmp/bridge.log 2>&1 &
           ok=0
@@ -61,10 +41,10 @@ jobs:
             sleep 2
           done
           if [ "$ok" != "1" ]; then echo 'BRIDGE FAILED'; cat /tmp/bridge.log; exit 1; fi
-          sleep 4
+          sleep 5
           echo '--- diag'; curl -s http://127.0.0.1:6080/diag; echo
           echo '--- status'; curl -s http://127.0.0.1:6080/status; echo
-          echo '--- shot'; curl -s -o /tmp/view.png -w '%{http_code} %{size_download}\n' http://127.0.0.1:6080/shot.png
+          curl -s -o /tmp/view.png -w 'shot %{http_code} %{size_download}\n' http://127.0.0.1:6080/shot.png
 
       - name: Start tunnel
         run: |
@@ -77,12 +57,21 @@ jobs:
           done
           if [ -z "$URL" ]; then echo 'TUNNEL FAILED'; tail -40 /tmp/cf.log; exit 1; fi
           echo "$URL" > /tmp/url.txt
-          echo '### 远程 iPhone 模拟器已就绪' >> $GITHUB_STEP_SUMMARY
-          echo '' >> $GITHUB_STEP_SUMMARY
-          echo "**打开：$URL**" >> $GITHUB_STEP_SUMMARY
-          echo '' >> $GITHUB_STEP_SUMMARY
-          echo '点画面 = 点模拟器；拖动 = 滑动；输入框 = 打字。' >> $GITHUB_STEP_SUMMARY
-          echo "网址：$URL"
+          curl -s -o /dev/null -w 'public %{http_code}\n' "$URL/status"
+          python3 - "$URL" <<'PY'
+          import base64, json, os, sys, urllib.request, datetime
+          url = sys.argv[1]
+          token = os.environ['GH_TOKEN']
+          body = json.dumps({'url': url, 'at': datetime.datetime.utcnow().isoformat() + 'Z', 'run': os.environ.get('GITHUB_RUN_ID','')}).encode()
+          req = urllib.request.Request('https://api.github.com/repos/' + os.environ['REPO'] + '/contents/live/session.json', data=json.dumps({'message': 'live session', 'content': base64.b64encode(body).decode(), 'branch': 'main'}).encode(), method='PUT', headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json', 'User-Agent': 'dsh'})
+          try:
+              urllib.request.urlopen(req); print('session.json written')
+          except Exception as e:
+              print('session write failed', e)
+          PY
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
 
       - name: Keep alive
         run: |
