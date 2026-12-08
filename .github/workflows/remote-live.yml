@@ -6,78 +6,84 @@ on:
         description: 'Session duration in minutes (max 350)'
         required: false
         default: '120'
-      vncpass:
-        description: 'VNC password'
+      scale:
+        description: 'Capture scale 0.25-1.0 (0.5 recommended)'
         required: false
-        default: 'dsh2026'
+        default: '0.5'
 
 jobs:
   live:
     runs-on: macos-15
-    timeout-minutes: 355,
+    timeout-minutes: 355
     steps:
-      - name: Enable screen sharing
-        run: |
-          PW="${{ inputs.vncpass }}"
-          ARD=/System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart
-          sudo "$ARD" -configure -clientopts -setvnclegacy -vnclegacy yes -setvncpw -vncpw "$PW" -restart -agent -privs -all || true
-          sudo "$ARD" -activate -configure -access -on -restart -agent -privs -all || true
-          sudo launchctl enable system/com.apple.screensharing || true
-          sleep 4
-          sudo lsof -nP -iTCP:5900 -sTCP:LISTEN || echo 'WARN: 5900 not listening'
+      - uses: actions/checkout@v4
 
-      - name: Get noVNC
+      - name: Install cliclick
+        run: |
+          brew install cliclick 2>&1 | tail -3
+          cliclick -V || true
+
+      - name: Install cloudflared
         run: |
           set -euo pipefail
-          git clone --depth 1 https://github.com/novnc/noVNC.git "$HOME/noVNC"
-          ls "$HOME/noVNC/vnc.html"
-          ls "$HOME/noVNC/utils/novnc_proxy"
-          python3 -c "import websockify; print('ws ok')" 2>/dev/null || true
+          curl -sL -o /tmp/cf.tgz https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-arm64.tgz
+          mkdir -p /tmp/cfbin
+          tar -xzf /tmp/cf.tgz -C /tmp/cfbin
+          chmod +x /tmp/cfbin/cloudflared
+          /tmp/cfbin/cloudflared --version
 
-      - name: Start noVNC + tunnel
+      - name: Start bridge
+        env:
+          CAPTURE_SCALE: ${{ inputs.scale }}
         run: |
           set -euo pipefail
-          PW="${{ inputs.vncpass }}"
-          chmod +x "$HOME/noVNC/utils/novnc_proxy"
-          nohup "$HOME/noVNC/utils/novnc_proxy" --vnc localhost:5900 --listen 6080 > /tmp/proxy.log 2>&1 &
-          for i in $(seq 1 20); do
-            code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:6080/vnc.html || true)
-            [ "$code" = "200" ] && { echo 'noVNC http OK'; break; }
+          mkdir -p /tmp/dsh-live
+          nohup python3 live/server.py > /tmp/bridge.log 2>&1 &
+          for i in $(seq 1 25); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:6080/ || true)
+            [ "$code" = "200" ] && { echo "bridge OK on try $i"; break; }
             sleep 2
           done
-          curl -s -o /dev/null -w 'final %{http_code}\n' http://localhost:6080/vnc.html || true
-          cat /tmp/proxy.log | tail -10
-          nohup cloudflared tunnel --url http://localhost:6080 --no-autoupdate > /tmp/cf.log 2>&1 &
-          URL=''
-          for i in $(seq 1 50); do
-            URL=$(grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/cf.log | head -1 || true)
-            [ -n "$URL" ] && break
-            sleep 3
-          done
-          if [ -z "$URL" ]; then echo 'TUNNEL FAILED'; tail -30 /tmp/cf.log; exit 1; fi
-          echo "$URL" > /tmp/url.txt
-          echo "### Remote simulator is LIVE" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "**[${URL}/vnc.html?autoconnect=1&resize=scale](${URL}/vnc.html?autoconnect=1&resize=scale)**" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "VNC password: \`${PW}\`" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "URL=${URL}/vnc.html?autoconnect=1&resize=scale&password=${PW}"
+          curl -s -o /dev/null -w 'bridge final %{http_code}\n' http://127.0.0.1:6080/
+          curl -s http://127.0.0.1:6080/info || true
+          tail -5 /tmp/bridge.log || true
 
       - name: Open Simulator
         run: |
           open -a Simulator || true
-          sleep 25
-          screencapture -x /tmp/first.png && echo captured || true
+          sleep 30
           osascript -e 'tell application "System Events" to get name of every process whose background only is false' || true
+          curl -s http://127.0.0.1:6080/status || true
+          ls -la /tmp/dsh-live/ || true
+
+      - name: Start tunnel
+        run: |
+          set -euo pipefail
+          nohup /tmp/cfbin/cloudflared tunnel --url http://127.0.0.1:6080 --no-autoupdate > /tmp/cf.log 2>&1 &
+          URL=''
+          for i in $(seq 1 60); do
+            URL=$(grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/cf.log | head -1 || true)
+            [ -n "$URL" ] && break
+            sleep 3
+          done
+          if [ -z "$URL" ]; then echo 'TUNNEL FAILED'; tail -40 /tmp/cf.log; exit 1; fi
+          echo "$URL" > /tmp/url.txt
+          echo '### 远程 iPhone 模拟器已就绪' >> $GITHUB_STEP_SUMMARY
+          echo '' >> $GITHUB_STEP_SUMMARY
+          echo "**打开：$URL**" >> $GITHUB_STEP_SUMMARY
+          echo '' >> $GITHUB_STEP_SUMMARY
+          echo '点画面 = 点模拟器；拖动 = 滑动；输入框 = 打字；底部按钮 = Home / 侧键 / 旋转。' >> $GITHUB_STEP_SUMMARY
+          echo "网址：$URL"
 
       - name: Keep alive
         run: |
           MIN="${{ inputs.minutes }}"
-          URL=$(cat /tmp/url.txt 2>/dev/null || echo 'none')
-          echo "LIVE: ${URL}/vnc.html"
+          URL=$(cat /tmp/url.txt)
+          echo "LIVE $URL"
           for i in $(seq 1 "$MIN"); do
             sleep 60
-            pgrep -f 'cloudflared tunnel' > /dev/null || { echo 'tunnel died at minute '"$i"; break; }
-            if [ $((i % 5)) -eq 0 ]; then echo "minute $i | ${URL}/vnc.html"; fi
+            pgrep -f 'cloudflared tunnel' > /dev/null || { echo "tunnel died at minute $i"; break; }
+            if [ $((i % 5)) -eq 0 ]; then
+              echo "minute $i alive | $URL | $(curl -s http://127.0.0.1:6080/status || true)"
+            fi
           done
