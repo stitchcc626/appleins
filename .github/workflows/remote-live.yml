@@ -21,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install cloudflared + cliclick
+      - name: Install tools
         run: |
           brew install cliclick 2>&1 | tail -2
           curl -sL -o /tmp/cf.tgz https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-arm64.tgz
@@ -39,22 +39,38 @@ jobs:
         continue-on-error: true
         run: |
           set +e
+          xcrun simctl list runtimes | tail -6
+          xcrun simctl list devices available | grep -E 'iPhone' | head -10
+          DEV=$(python3 - <<'PY'
+          import json, subprocess
+          out = subprocess.run(['xcrun','simctl','list','devices','available','-j'], capture_output=True, text=True).stdout
+          d = json.loads(out)
+          cands = []
+          for runtime, devs in (d.get('devices') or {}).items():
+              if 'iOS' not in runtime:
+                  continue
+              for x in devs:
+                  if 'iPhone' in x.get('name', ''):
+                      cands.append((runtime, x['name'], x['udid']))
+          print(cands[-1][2] if cands else '')
+          PY
+          )
+          echo "DEV=$DEV"
+          if [ -n "$DEV" ]; then xcrun simctl boot "$DEV" 2>&1 || true; fi
           open -a Simulator
-          sleep 45
-          DEV=''
-          for i in $(seq 1 10); do
-            DEV=$(timeout 90 xcrun simctl list devices booted -j 2>/dev/null | python3 -c "import json,sys;d=json.load(sys.stdin);print(next((x['udid'] for r in d['devices'].values() for x in r if x.get('state')=='Booted'),''))" 2>/dev/null)
-            echo "try $i DEV=$DEV"
-            if [ -n "$DEV" ]; then break; fi
-            open -a Simulator; sleep 12
+          for i in $(seq 1 15); do
+            sleep 8
+            xcrun simctl list devices booted | grep -q Booted && { echo "booted at try $i"; break; }
+            if [ -n "$DEV" ]; then xcrun simctl boot "$DEV" 2>/dev/null || true; fi
           done
+          xcrun simctl list devices booted
           APP=$(ls -d /tmp/dd/Build/Products/Debug-iphonesimulator/*.app 2>/dev/null | head -1)
-          if [ -n "$APP" ] && [ -n "$DEV" ]; then timeout 180 xcrun simctl install "$DEV" "$APP" && echo "installed $APP"; else echo 'install skipped'; fi
+          if [ -n "$APP" ] && [ -n "$DEV" ]; then xcrun simctl install "$DEV" "$APP" && echo "installed $APP"; else echo 'install skipped'; fi
           BID="${{ inputs.app }}"
-          if [ -n "$BID" ] && [ -n "$DEV" ]; then timeout 120 xcrun simctl launch "$DEV" "$BID" || echo 'launch failed'; fi
-          sleep 5
+          if [ -n "$BID" ] && [ -n "$DEV" ]; then xcrun simctl launch "$DEV" "$BID" || echo 'launch failed'; fi
+          sleep 6
           osascript -e 'tell application "Simulator" to activate' || true
-          sleep 3
+          sleep 4
 
       - name: Start bridge
         env:
@@ -73,63 +89,67 @@ jobs:
           curl -s http://127.0.0.1:6080/diag; echo
           curl -s http://127.0.0.1:6080/status; echo
           curl -s -o /tmp/view.png -w 'shot %{http_code} %{size_download}\n' http://127.0.0.1:6080/shot.png
+
       - name: Start tunnel and publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
         run: |
           set +e
-          URL=''
-          KIND=''
+          URL=''; KIND=''
+          verify() {
+            curl -s -m 12 -o /tmp/chk.json -w '%{http_code}' "$1/status" 2>/dev/null | grep -q 200 && grep -q frames /tmp/chk.json
+          }
           try_cf() {
             rm -f /tmp/cf.log
             nohup /tmp/cfbin/cloudflared tunnel --url http://127.0.0.1:6080 --no-autoupdate > /tmp/cf.log 2>&1 &
-            for i in $(seq 1 20); do
+            for i in $(seq 1 25); do
               U=$(grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/cf.log | head -1)
-              if [ -n "$U" ]; then URL=$U; KIND=cloudflared; return 0; fi
-              grep -q '429' /tmp/cf.log && return 1
-              sleep 3
-            done
-            return 1
-          }
-          try_serveo() {
-            rm -f /tmp/sv.log
-            nohup ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ServerAliveInterval=20 -R 80:127.0.0.1:6080 serveo.net > /tmp/sv.log 2>&1 &
-            for i in $(seq 1 20); do
-              U=$(grep -Eo 'https://[a-z0-9-]+\.serveo\.net' /tmp/sv.log | head -1)
-              if [ -n "$U" ]; then URL=$U; KIND=serveo; return 0; fi
-              sleep 3
+              if [ -n "$U" ] && verify "$U"; then URL=$U; KIND=cloudflared; return 0; fi
+              grep -q 429 /tmp/cf.log && { echo 'cloudflared 429'; return 1; }
+              sleep 4
             done
             return 1
           }
           try_lhr() {
             rm -f /tmp/lhr.log
             nohup ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ServerAliveInterval=20 -R 80:127.0.0.1:6080 nokey@localhost.run > /tmp/lhr.log 2>&1 &
-            for i in $(seq 1 20); do
+            for i in $(seq 1 25); do
               U=$(grep -Eo 'https://[a-z0-9-]+\.(lhr\.life|localhost\.run)' /tmp/lhr.log | head -1)
-              if [ -n "$U" ]; then URL=$U; KIND=localhost.run; return 0; fi
-              sleep 3
+              if [ -n "$U" ] && verify "$U"; then URL=$U; KIND=localhost.run; return 0; fi
+              sleep 4
             done
             return 1
           }
-          try_cf || echo 'cloudflared unavailable'
-          [ -z "$URL" ] && { sleep 5; try_serveo || echo 'serveo unavailable'; }
-          [ -z "$URL" ] && try_lhr || true
-          [ -z "$URL" ] && { echo 'ALL TUNNELS FAILED'; exit 1; }
+          try_sv() {
+            rm -f /tmp/sv.log
+            nohup ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ServerAliveInterval=20 -R 80:127.0.0.1:6080 serveo.net > /tmp/sv.log 2>&1 &
+            for i in $(seq 1 25); do
+              U=$(grep -Eo 'https://[a-z0-9-]{4,}\.serveo\.net' /tmp/sv.log | grep -v console | head -1)
+              if [ -n "$U" ] && verify "$U"; then URL=$U; KIND=serveo; return 0; fi
+              sleep 4
+            done
+            return 1
+          }
+          try_cf || { sleep 6; try_lhr; } || try_sv
+          [ -z "$URL" ] && try_sv
+          if [ -z "$URL" ]; then echo 'ALL TUNNELS FAILED'; tail -30 /tmp/cf.log; tail -20 /tmp/lhr.log; exit 1; fi
           echo "TUNNEL[$KIND]: $URL"
+          printf '%s' "$URL" > /tmp/url.txt
           python3 - "$URL" "$KIND" <<'PY'
           import base64, json, os, sys, urllib.request, datetime
           url, kind = sys.argv[1], sys.argv[2]
           api = 'https://api.github.com/repos/' + os.environ['REPO'] + '/contents/live/session.json'
           hdr = {'Authorization': 'Bearer ' + os.environ['GH_TOKEN'], 'Content-Type': 'application/json', 'User-Agent': 'dsh'}
-          body = json.dumps({'url': url, 'kind': kind, 'at': datetime.datetime.utcnow().isoformat() + 'Z',
+          body = json.dumps({'url': url, 'kind': kind,
+                             'at': datetime.datetime.now(datetime.timezone.utc).isoformat(),
                              'run': os.environ.get('GITHUB_RUN_ID', '')}).encode()
           sha = None
           try:
               sha = json.loads(urllib.request.urlopen(urllib.request.Request(api + '?ref=main', headers=hdr)).read()).get('sha')
           except Exception:
               pass
-          payload = {'message': 'live ' + str(int(datetime.datetime.utcnow().timestamp())),
+          payload = {'message': 'live ' + str(int(datetime.datetime.now(datetime.timezone.utc).timestamp())) ,
                      'content': base64.b64encode(body).decode(), 'branch': 'main'}
           if sha:
               payload['sha'] = sha
@@ -143,10 +163,10 @@ jobs:
       - name: Keep alive
         run: |
           MIN="${{ inputs.minutes }}"
-          URL=$(cat /tmp/url.txt)
+          URL=$(cat /tmp/url.txt 2>/dev/null || echo '')
           echo "LIVE $URL"
           for i in $(seq 1 "$MIN"); do
             sleep 60
-            if ! pgrep -f 'cloudflared tunnel' > /dev/null; then echo "tunnel died minute $i"; break; fi
+            if ! curl -s -m 8 -o /dev/null -w '%{http_code}' http://127.0.0.1:6080/status | grep -q 200; then echo "bridge dead at minute $i"; break; fi
             if [ $((i % 10)) -eq 0 ]; then echo "minute $i | $URL | $(curl -s http://127.0.0.1:6080/status)"; fi
           done
